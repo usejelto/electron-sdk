@@ -41,7 +41,15 @@ const common = {
 }
 
 await build({ ...common, entryPoints: ['src/index.ts'], outfile: 'dist/index.mjs', format: 'esm' })
-await build({ ...common, entryPoints: ['src/index.ts'], outfile: 'dist/index.cjs', format: 'cjs' })
+// esbuild leaves import.meta empty in CommonJS output, and createRequire takes a
+// file name as well as a URL.
+await build({
+  ...common,
+  entryPoints: ['src/index.ts'],
+  outfile: 'dist/index.cjs',
+  format: 'cjs',
+  define: { 'import.meta.url': '__filename' },
+})
 await build({ ...common, entryPoints: ['host/main.ts'], outfile: 'dist/conformance-host.mjs', format: 'esm' })
 
 // Types. tsc is the only thing that can emit them; esbuild erases them.

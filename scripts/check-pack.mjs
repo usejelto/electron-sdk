@@ -5,7 +5,8 @@
 import { execFileSync } from 'node:child_process'
 
 const output = execFileSync('npm', ['pack', '--dry-run', '--json'], { encoding: 'utf8' })
-const [report] = JSON.parse(output)
+// npm 11 prints an array of reports; npm 12 an object keyed by package name.
+const [report] = Object.values(JSON.parse(output))
 if (report === undefined) {
   console.error('package: `npm pack --dry-run --json` produced no report')
   process.exit(1)

@@ -53,11 +53,11 @@ function truncate32(value: string): string {
  * where `type` is undefined -- is refused before `electron` is ever required,
  * so a renderer or a preload script cannot walk away with main-process state.
  *
- * `createRequire(import.meta.url)` anchors module resolution at THIS FILE's
- * own installed location rather than at `process.cwd()`, which a host
- * application controls and which an attacker able to influence it could use
- * to plant a fake `electron` package ahead of the real one on the resolution
- * path.
+ * `createRequire(import.meta.url)` (`__filename` in the CommonJS bundle, see
+ * build.mjs) anchors module resolution at THIS FILE's own installed location
+ * rather than at `process.cwd()`, which a host application controls and which an
+ * attacker able to influence it could use to plant a fake `electron` package
+ * ahead of the real one on the resolution path.
  */
 export function electronApp(
   proc: ProcessLike = process as unknown as ProcessLike,

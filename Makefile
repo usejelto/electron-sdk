@@ -48,6 +48,7 @@ conformance-twice: build
 	test "$$first" -eq 0 && test "$$second" -eq 0
 
 package: build
+	node scripts/check-bundles.mjs
 	node scripts/check-pack.mjs
 	npm pack
 
@@ -57,9 +58,8 @@ lint: node_modules
 	npx --no-install eslint --max-warnings 0 .
 
 # Knip (knip.config.ts): files nothing imports, unused exports and
-# dependencies, and dependencies used but not declared. The 30 exports that
-# predated it, each used only inside its own module, are no longer exported,
-# so .knip-baseline.json is empty; nothing is added to it.
+# dependencies, and dependencies used but not declared. .knip-baseline.json is
+# empty; nothing is added to it.
 KNIP_BASELINE := .knip-baseline.json
 deadcode: node_modules knip
 
