@@ -50,7 +50,7 @@ const TERMINATION_BUDGET_MS = 600
 /** One `advance` in REAL time, however many barriers it takes. */
 const SETTLE_BUDGET_MS = 30_000
 /**
- * C3b: the UTC day boundary must be seen on a clock that runs through system
+ * C3b, C3c: a day boundary must be seen on a clock that runs through system
  * sleep, but Node timers count the monotonic clock, which pauses while the
  * machine sleeps. Capping real waits makes a woken machine re-read the wall
  * clock within a minute; an early wake finds nothing due.
@@ -67,6 +67,7 @@ export interface StateExport {
   install_id: string
   last_app_version?: string
   last_heartbeat_day?: string
+  last_heartbeat_local_day?: string
   install_claimed: boolean
   install_origin?: InstallOrigin
   install_due_at?: string
@@ -131,6 +132,8 @@ export class Engine {
   private observationComplete = false
   private stagedUpdate: QueuedEvent | null = null
   private installEnqueuedThisRun = false
+  /** The queued install was last answered `stopped`; see `morePending` (C4e). */
+  private installHeld = false
   private origin: InstallOrigin = 'unknown'
 
   private initFlushAt: bigint | null = null
@@ -269,12 +272,14 @@ export class Engine {
         state.install_due_at = now.toString()
         state.install_first_try = ''
         state.last_heartbeat_day = ''
+        state.last_heartbeat_local_day = ''
       })
     )
       return
     this.stagedUpdate = null
     this.observationComplete = true
     this.installEnqueuedThisRun = this.queue.contains('install')
+    this.installHeld = false
     this.installIDValue = id
     this.notify()
   }
@@ -311,6 +316,7 @@ export class Engine {
       queue: { bytes: this.queue.byteCount, events: this.queue.exported() },
     }
     if (state.last_heartbeat_day !== '') output.last_heartbeat_day = state.last_heartbeat_day
+    if (state.last_heartbeat_local_day !== '') output.last_heartbeat_local_day = state.last_heartbeat_local_day
     if (state.last_app_version !== '') output.last_app_version = state.last_app_version
     if (state.install_due_at !== '') output.install_due_at = state.install_due_at
     if (state.install_origin !== undefined) output.install_origin = state.install_origin
@@ -408,6 +414,7 @@ export class Engine {
     this.store.load()
     this.queue.load(this.store.get().pending_update?.id)
     this.installEnqueuedThisRun = this.queue.contains('install')
+    this.installHeld = false
     this.platform = detectPlatform(this.env, this.log)
     const now = this.clock.now()
     this.observedAt = now
@@ -431,13 +438,27 @@ export class Engine {
     this.initFlushAt = now + BigInt(INIT_FLUSH_DELAY_MS) // the first flush timer's trigger
     this.observeAppVersion()
 
-    const day = this.clock.dayIndex()
-    if (state.last_heartbeat_day !== day) {
-      this.store.update((next) => {
-        next.last_heartbeat_day = day
-      })
-      this.enqueue({ id: uuidV7(now), n: 'heartbeat', t: now.toString(), hb: true })
-    }
+    this.dailyHeartbeat(now)
+  }
+
+  /**
+   * Queues a heartbeat when the UTC day or the device's local day is a new one
+   * (C3, C3b, C3c); true when it did. State written before the local day was
+   * kept counts as today's, so an SDK update alone sends nothing.
+   */
+  private dailyHeartbeat(now: bigint): boolean {
+    const state = this.store.get()
+    const day = dayIndex(now).toString()
+    const localDay = this.clock.localDayIndex(now)
+    const known = state.last_heartbeat_local_day
+    const owed = state.last_heartbeat_day !== day || (known !== '' && known !== localDay)
+    if (!owed && known !== '') return false
+    this.store.update((next) => {
+      next.last_heartbeat_day = day
+      next.last_heartbeat_local_day = localDay
+    })
+    if (owed) this.enqueue({ id: uuidV7(now), n: 'heartbeat', t: now.toString(), hb: true })
+    return owed
   }
 
   private enqueue(event: QueuedEvent): void {
@@ -567,18 +588,13 @@ export class Engine {
     if (!this.observeAppVersion()) return { next: now + 1000n, acted: false }
     const state = this.store.get()
 
-    // C3b: a running SDK sends each new UTC day's heartbeat without another init,
+    // C3b, C3c: a running SDK sends each new day's heartbeat without another init,
     // or an app left open across midnight counts only on the days it was
     // launched. Queued ahead of the stop and retry gates, which govern sending;
     // sent like the install, so a pending two-second initial flush still
     // carries it (C7). An empty day (after reset) differs from today, so a
     // rotated identity heartbeats too.
-    const day = dayIndex(now).toString()
-    if (this.booted && state.last_heartbeat_day !== day) {
-      this.store.update((next) => {
-        next.last_heartbeat_day = day
-      })
-      this.enqueue({ id: uuidV7(now), n: 'heartbeat', t: now.toString(), hb: true })
+    if (this.booted && this.dailyHeartbeat(now)) {
       if (this.initFlushAt === null) this.pending = true
       return { next: null, acted: true }
     }
@@ -662,6 +678,7 @@ export class Engine {
       parseInstant(state.backoff_next_at),
       parseInstant(state.stop_until),
       (dayIndex(now) + 1n) * MS_PER_DAY, // C3b: the next UTC midnight
+      this.clock.nextLocalMidnight(now), // C3c
     ]
     if (!state.install_claimed) {
       if (!this.installEnqueuedThisRun) candidates.push(parseInstant(state.install_due_at))
@@ -746,21 +763,40 @@ export class Engine {
       return
     }
     if (outcome.status === 202) {
-      this.queue.removeIDs(new Set(queued.slice(0, used).map((event) => event.id)))
-      if (queued.slice(0, used).some((event) => event.n === 'install')) {
+      const stopped = this.applyAccepted(answeredAt, outcome, false)
+      const settled = new Set(queued.slice(0, used).map((event) => event.id))
+      queued.slice(0, used).forEach((event, i) => {
+        if (event.n !== 'install') return
+        // Nothing was stored, and the same event is accepted once the stop ends (wire §6, C4e).
+        this.installHeld = stopped.has(i)
+        if (this.installHeld) {
+          settled.delete(event.id)
+          this.log.log('install kept: the server is stopped (spec/wire-v1.md §6)')
+          return
+        }
         this.store.update((state) => {
-          state.install_claimed = true // the install claim is marked on 202
+          state.install_claimed = true
         })
-      }
-      this.applyAccepted(answeredAt, outcome)
+      })
+      this.queue.removeIDs(settled)
       this.clearBackoff()
-      this.pending = this.queue.length > 0
+      this.pending = this.morePending()
       return
     }
     this.finalRefusal(outcome)
     this.queue.removeIDs(new Set(queued.slice(0, used).map((event) => event.id)))
     this.clearBackoff()
-    this.pending = this.queue.length > 0
+    this.pending = this.morePending()
+  }
+
+  /**
+   * Whether the queue holds something that may be sent now. An install the
+   * server just answered `stopped` does not ask for a request of its own: it
+   * waits for the probe, or for a batch something else causes (C4e).
+   */
+  private morePending(): boolean {
+    const held = this.installHeld && this.queue.contains('install') ? 1 : 0
+    return this.queue.length > held
   }
 
   /** wire §8's single-heartbeat re-check. Never enters the queue. */
@@ -799,7 +835,8 @@ export class Engine {
       return
     }
     if (outcome.status === 202) {
-      this.applyAccepted(answeredAt, outcome)
+      this.installHeld = this.applyAccepted(answeredAt, outcome, true).has(0)
+      if (!this.installHeld && this.morePending()) this.pending = true
       this.clearBackoff()
       // Only clear the probe when the switch did not come straight back on: an
       // `until` in the response re-arms it and the next lift owes another probe.
@@ -817,28 +854,33 @@ export class Engine {
     })
   }
 
-  /** A 202 body: wire §6's `rejected`, wire §8's `stop`. */
-  private applyAccepted(answeredAt: bigint, outcome: Outcome): void {
+  /**
+   * A 202 body: wire §6's `rejected`, wire §8's `stop`. Returns the indexes of
+   * the batch's events the server rejected `stopped`.
+   */
+  private applyAccepted(answeredAt: bigint, outcome: Outcome, probe: boolean): Set<number> {
+    const stopped = new Set<number>()
     const parsed = parseResponse(outcome.body)
     if (parsed === null) {
       // A malformed 202 body does not undo envelope acceptance (C10).
       this.log.log('202 with a body that is not JSON')
-      return
+      return stopped
     }
     for (const rejection of parsed.rejected) {
+      if (rejection.reason === 'stopped') stopped.add(rejection.i)
       const suffix = rejection.field === '' ? '' : ` (${rejection.field})`
       this.log.log(`event ${rejection.i} rejected: ${rejection.reason}${suffix} (spec/wire-v1.md §6)`)
     }
     const stop = parsed.stop
-    if (stop === null) return
+    if (stop === null) return stopped
     // wire §8: `scope` is app or web. C16b: an app SDK ignores a web-scoped stop.
     if (stop.scope === 'web') {
       this.log.log('ignoring a stop scoped to web (spec/wire-v1.md §8; this client is s=app)')
-      return
+      return stopped
     }
     if (stop.untilSeconds === null) {
       this.log.log(`ignoring a stop whose \`until\` is not whole seconds: ${Debug.display(stop.untilText)}`)
-      return
+      return stopped
     }
     // wire §8 sends `until` in SECONDS; §3.2 exports `stop_until` in ms.
     let untilMS = stop.untilSeconds * 1000n
@@ -846,6 +888,8 @@ export class Engine {
       // An expired stop still requires the first post-expiry probe. C16 checks this
       // diagnostic to verify that its host and mock clocks are aligned.
       this.log.log(`stop until ${untilMS.toString()} is already past (now ${answeredAt.toString()})`)
+      // The probe itself was that request; owing another would never end.
+      if (probe) return stopped
     }
     // wire §8 (rev 0.26): park for at most 30 days from receipt. A longer switch
     // is honoured as exactly that and re-read by the probe, so one forged, stale
@@ -862,6 +906,7 @@ export class Engine {
       state.stop_probe_due = true
     })
     this.log.log(`kill switch: no request until ${untilMS.toString()} ms, scope ${stop.scope} (spec/wire-v1.md §8)`)
+    return stopped
   }
 
   private finalRefusal(outcome: Outcome): void {

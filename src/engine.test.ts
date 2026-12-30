@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -11,6 +11,9 @@ import { Clock, Debug, Engine } from './engine.ts'
 import { Store } from './store.ts'
 import { EventQueue, QUEUE_MAX_EVENTS } from './queue.ts'
 import type { QueuedEvent } from './wire.ts'
+
+// The zone of the machine running the tests must not decide the local day.
+process.env['TZ'] = 'UTC'
 
 interface Recorded {
   body: string
@@ -763,6 +766,190 @@ test('C16: the switch pauses, then ONE heartbeat alone, then the queue drains', 
   })
 })
 
+async function inZone(zone: string, body: () => Promise<void>): Promise<void> {
+  process.env['TZ'] = zone
+  try {
+    await body()
+  } finally {
+    process.env['TZ'] = 'UTC'
+  }
+}
+
+test('C3c: evening use does not silence the next local day', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jelto-engine-'))
+  const mock = await Mock.start()
+  const launch = async (at: number): Promise<void> => {
+    const rig = makeSdk(dir, mock, { JELTO_NOW: String(at) })
+    rig.sdk.init(KEY)
+    await rig.sdk.advance(3_000)
+    await rig.sdk.stop()
+  }
+  try {
+    await inZone('America/Los_Angeles', async () => {
+      await launch(Date.parse('2026-11-02T18:00:00-08:00')) // already Tuesday in UTC
+      await launch(Date.parse('2026-11-03T09:00:00-08:00'))
+      assert.equal(heartbeats(mock), 2, 'Monday evening and Tuesday morning')
+      await launch(Date.parse('2026-11-03T15:00:00-08:00'))
+      assert.equal(heartbeats(mock), 2, 'still Tuesday in both calendars')
+      await launch(Date.parse('2026-11-03T16:00:00-08:00'))
+      assert.equal(heartbeats(mock), 3, 'the UTC day turned')
+    })
+  } finally {
+    await mock.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('C3c: a running SDK sends at the local midnight and sees a changed zone', async () => {
+  await withRig(
+    async ({ sdk }, mock) => {
+      await inZone('America/Los_Angeles', async () => {
+        sdk.init(KEY)
+        await sdk.advance(3_000)
+        await sdk.advance(5 * 3_600_000)
+        assert.equal(heartbeats(mock), 1, '23:00, the same local day')
+        await sdk.advance(3_600_000)
+        assert.equal(heartbeats(mock), 2, '00:00 in Los Angeles, the same UTC day')
+        process.env['TZ'] = 'Pacific/Honolulu'
+        await sdk.advance(1_000)
+        assert.equal(heartbeats(mock), 3, 'the device is back on Monday')
+        await sdk.advance(1_000)
+        assert.equal(heartbeats(mock), 3)
+      })
+    },
+    { JELTO_NOW: String(Date.parse('2026-11-02T18:00:00-08:00')) },
+  )
+})
+
+test('C3c: state from an SDK without the local day sends no extra heartbeat', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jelto-engine-'))
+  const now = Date.parse('2026-11-03T09:00:00-08:00')
+  writeFileSync(
+    join(dir, 'state.json'),
+    JSON.stringify({
+      install_id: '11111111-1111-4111-8111-111111111111',
+      install_claimed: true,
+      last_heartbeat_day: String(Math.floor(now / DAY)),
+    }),
+  )
+  try {
+    await inZone('America/Los_Angeles', () =>
+      withRig(
+        async ({ sdk }, mock) => {
+          sdk.init(KEY)
+          await sdk.advance(3_000)
+          assert.equal(heartbeats(mock), 0)
+          assert.equal(sdk.exportState().last_heartbeat_local_day, String(Math.floor(now / DAY)))
+          await sdk.advance(7 * 3_600_000)
+          assert.equal(heartbeats(mock), 1, 'the UTC midnight, 16:00 in Los Angeles')
+          await sdk.advance(8 * 3_600_000)
+          assert.equal(heartbeats(mock), 2, 'the local midnight')
+        },
+        { JELTO_NOW: String(now) },
+        { dir },
+      ),
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('C4e: a `stopped` install is not claimed and is sent again after the stop', async () => {
+  await withRig(async ({ sdk }, mock) => {
+    const until = 1788134400 + 3_600
+    mock.answer({
+      status: 202,
+      body: JSON.stringify({
+        rejected: [0, 1].map((i) => ({ i, reason: 'stopped' })),
+        stop: { until, scope: 'app' },
+      }),
+    })
+    sdk.init(KEY)
+    await sdk.advance(3_000)
+    assert.equal(sdk.exportState().install_claimed, false)
+    assert.deepEqual(
+      sdk.exportState().queue.events.map((event) => event.n),
+      ['install'],
+    )
+    await sdk.advance(3_600_000)
+    assert.deepEqual(
+      mock.requests.map((request) => request.names),
+      [['heartbeat', 'install'], ['heartbeat'], ['install']],
+    )
+    assert.deepEqual(mock.requests[2]!.events[0], mock.requests[0]!.events[1], 'the same event')
+    assert.equal(sdk.exportState().install_claimed, true)
+  })
+})
+
+test('C4e: a `stopped` answer without a stop to wait for never becomes a loop', async () => {
+  await withRig(async ({ sdk }, mock) => {
+    // The probe that follows a stop already past is answered the same way.
+    const rejected = [0, 1].map((i) => ({ i, reason: 'stopped' }))
+    mock.always({ status: 202, body: JSON.stringify({ rejected, stop: { until: 1, scope: 'app' } }) })
+    sdk.init(KEY)
+    await sdk.advance(3_000)
+    await sdk.advance(3_600_000)
+    assert.deepEqual(
+      mock.requests.map((request) => request.names),
+      [['heartbeat', 'install'], ['heartbeat']],
+    )
+    // A suspended account names no stop at all.
+    mock.always({ status: 202, body: JSON.stringify({ rejected }) })
+    sdk.track('x')
+    await sdk.advance(5_000)
+    await sdk.advance(3_600_000)
+    assert.deepEqual(mock.requests.at(-1)!.names, ['install', 'x'])
+    assert.equal(mock.requests.length, 3)
+    mock.always({ status: 202, body: '{}' })
+    sdk.track('y')
+    await sdk.advance(5_000)
+    assert.deepEqual(mock.requests.at(-1)!.names, ['install', 'y'])
+    assert.equal(sdk.exportState().install_claimed, true)
+    assert.equal(sdk.exportState().queue.events.length, 0)
+  })
+})
+
+test('C4e: only `stopped`, and only on the install itself, withholds the claim', async () => {
+  for (const rejected of [
+    [{ i: 1, reason: 'invalid_field', field: 'props' }],
+    [{ i: 1, reason: 'a_reason_from_the_future' }],
+    [{ i: 0, reason: 'stopped' }],
+  ]) {
+    await withRig(async ({ sdk }, mock) => {
+      mock.answer({ status: 202, body: JSON.stringify({ rejected }) })
+      sdk.init(KEY)
+      await sdk.advance(3_000)
+      assert.equal(sdk.exportState().install_claimed, true, JSON.stringify(rejected))
+      assert.equal(sdk.exportState().queue.events.length, 0)
+    })
+  }
+})
+
+test('C21b: adding, changing or removing the app slug keeps the install', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jelto-engine-'))
+  const mock = await Mock.start()
+  const ids = new Set<string>()
+  try {
+    for (const [i, slug] of [undefined, 'mac', 'desktop', undefined].entries()) {
+      const rig = makeSdk(dir, mock, { JELTO_NOW: String(1788134400000 + i * DAY) })
+      rig.sdk.init(KEY, slug)
+      await rig.sdk.advance(3_000)
+      ids.add(rig.sdk.installId())
+      await rig.sdk.stop()
+    }
+    assert.equal(ids.size, 1)
+    const events = mock.requests.flatMap((request) => request.events)
+    assert.equal(events.filter((event) => event['n'] === 'install').length, 1)
+    assert.deepEqual(
+      events.filter((event) => event['n'] === 'heartbeat').map((event) => event['a']),
+      [undefined, 'mac', 'desktop', undefined],
+    )
+  } finally {
+    await mock.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('C16: a stop whose `until` has already elapsed says so', async () => {
   await withRig(async (rig, mock) => {
     mock.answer({ status: 202, body: '{"stop":{"until":1,"scope":"app"}}' })
@@ -982,6 +1169,7 @@ test('spec/sdk-conformance.md §3.2: the export carries these keys and no others
       'install_origin',
       'install_props',
       'last_heartbeat_day',
+      'last_heartbeat_local_day',
       'queue',
     ])
     // Every instant is a DECIMAL STRING; `backoff_step_ms` is a duration and a

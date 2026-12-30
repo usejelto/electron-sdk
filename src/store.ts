@@ -20,6 +20,8 @@ export interface PersistedState {
   pending_update?: QueuedEvent
   /** UTC day index, decimal (C3). */
   last_heartbeat_day: string
+  /** Device-local day index, decimal (C3c); '' in state written before the key existed. */
+  last_heartbeat_local_day: string
   install_claimed: boolean
   /** Absent in legacy state; an omission must never adopt a later init hint. */
   install_origin?: InstallOrigin
@@ -43,6 +45,7 @@ function emptyState(): PersistedState {
     install_id: '',
     last_app_version: '',
     last_heartbeat_day: '',
+    last_heartbeat_local_day: '',
     install_claimed: false,
     install_due_at: '',
     install_first_try: '',
@@ -92,6 +95,10 @@ export class Store {
         pending_update: isPendingUpdate(parsed.pending_update) ? parsed.pending_update : undefined,
         last_heartbeat_day:
           typeof parsed.last_heartbeat_day === 'string' ? parsed.last_heartbeat_day : base.last_heartbeat_day,
+        last_heartbeat_local_day:
+          typeof parsed.last_heartbeat_local_day === 'string'
+            ? parsed.last_heartbeat_local_day
+            : base.last_heartbeat_local_day,
         install_claimed: parsed.install_claimed === true,
         install_origin: parsed.install_origin === undefined ? undefined : installOrigin(parsed.install_origin),
         install_due_at: typeof parsed.install_due_at === 'string' ? parsed.install_due_at : base.install_due_at,

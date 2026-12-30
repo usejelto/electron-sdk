@@ -39,6 +39,7 @@ Replace `YOUR_PRODUCT_ID` with your product ID (for example `prd_8f3kq2m9x1`).
 Call `init` once after your app decides telemetry may start. Before initialization,
 other calls do nothing and the SDK creates no files or sockets. The optional
 second argument is your registered app slug; when omitted, the OS is reported.
+Adding, changing or removing it in a later release keeps the existing installs.
 The optional third argument is a custom endpoint; `undefined` uses the default.
 
 For an app that already has users, derive the fourth argument for each
@@ -93,7 +94,7 @@ app.whenReady().then(() => {
 
 ## State and diagnostics
 
-State lives in `app.getPath('userData')/jelto/`: install ID, heartbeat marker,
+State lives in `app.getPath('userData')/jelto/`: install ID, heartbeat markers,
 install properties, backoff, and queue. Electron is loaded lazily to resolve
 this path, so the package also loads under plain Node. `JELTO_STATE_DIR` overrides
 the entire directory for isolated tests.
