@@ -120,8 +120,8 @@ export class Store {
     return this.state
   }
 
-  /** Mutate and persist together, so a crash between the two is the only way
-   * they can disagree. */
+  /** Mutate and persist together; a crash between the two or a failed write
+   * leaves them disagreeing. */
   update(mutate: (state: PersistedState) => void): PersistedState {
     mutate(this.state)
     this.persist()

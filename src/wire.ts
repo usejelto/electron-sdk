@@ -68,7 +68,7 @@ const RE_APP_SLUG = /^[a-z0-9-]{1,32}$/
 const RE_DECIMAL = /^-?[0-9]+$/
 
 //
-// A refusal costs the whole EVENT, not the field, and writes exactly one line.
+// An event gate's refusal costs the whole EVENT, not the field, and writes exactly one line.
 // The scenarios assert on the substrings below verbatim; see
 // src/stderr.test.ts, which pins every one of them to the path that owes it.
 
@@ -313,7 +313,7 @@ export function encodeEvent(event: QueuedEvent, ctx: EncodeContext): string | nu
  * `{"v":1,"p":<key>,"e":[...]}`, assembled by hand so §2's 65 536 bytes and
  * 100 events are measured on the bytes actually sent. Walks in order and
  * BREAKS on the first event that does not fit — never skips one and continues,
- * because `used` is a PREFIX count the caller feeds to `queue.remove(used)`.
+ * because `used` is a PREFIX count: the caller removes the first `used` queued ids.
  */
 export function buildEnvelope(productKey: string, events: string[]): { body: Buffer; used: number } {
   const head = `{"v":1,"p":${JSON.stringify(productKey)},"e":[`

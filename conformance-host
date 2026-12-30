@@ -15,9 +15,10 @@
 #
 #  2. dist/ is a build product (.gitignore) and the runner needs a stable path.
 #
-# It runs under `node`: the only Electron API the SDK touches is
-# `app.getPath('userData')`, required lazily and overridden by JELTO_STATE_DIR
-# under spec/sdk-conformance.md §3 in every scenario,
+# It runs under `node`: each Electron API the SDK touches (`app.getPath`,
+# `app.getVersion`, `process.getSystemVersion`) has an override or a fallback,
+# and JELTO_STATE_DIR replaces the directory in every scenario
+# (spec/sdk-conformance.md §3),
 # so an Electron main process here would add a windowless GUI app to the gate
 # and change nothing the five assertion surfaces can see.
 set -e

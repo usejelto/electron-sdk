@@ -130,7 +130,7 @@ export class EventQueue {
     return this.entries.slice(0, n).map((entry) => entry.event)
   }
 
-  /** Drops the first `n`. Called only on a 202 or on a final refusal. */
+  /** Drops the first `n`, for an event that cannot be encoded or enveloped. */
   remove(n: number): void {
     const count = Math.min(n, this.entries.length)
     for (let i = 0; i < count; i += 1) this.total -= this.entries[i]!.bytes

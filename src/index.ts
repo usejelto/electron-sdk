@@ -41,7 +41,7 @@ export interface ConformanceSdk extends Jelto {
 }
 
 /**
- * Reads spec/sdk-conformance.md §3's six environment variables off `env` and
+ * Reads spec/sdk-conformance.md §3's environment variables off `env` and
  * builds an SDK writing debug to `stderr`. Touches no disk and opens no socket
  * (C5): `Engine`'s constructor only records paths, and the `Transport` (and so
  * the HTTP agent) is built on the first send.
@@ -72,7 +72,7 @@ function build(
 ): ConformanceSdk {
   const log = new Debug(stderr, env['JELTO_DEBUG'] === '1')
   if (stateDir === null) {
-    log.log('jelto: not running in the Electron main process; SDK inactive')
+    log.log('not running in the Electron main process; SDK inactive')
   }
   const endpoint = resolveEndpoint(endpointOverride, env['JELTO_ENDPOINT'], log)
 

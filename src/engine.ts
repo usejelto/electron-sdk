@@ -212,7 +212,7 @@ export class Engine {
     const event: QueuedEvent = { id: uuidV7(now), n: gated, t: now.toString() }
     if (props !== undefined && props !== null && Object.keys(props).length > 0) event.props = { ...props }
     this.enqueue(event)
-    this.trackFlushAt = now + BigInt(TRACK_DEBOUNCE_MS) // the debounce timer, reset by every track
+    this.trackFlushAt = now + BigInt(TRACK_DEBOUNCE_MS)
     this.notify()
   }
 
@@ -252,10 +252,10 @@ export class Engine {
   }
 
   /**
-   * Implements "rotate". NO RULE names what else it rotates — the public surface
-   * only promises "view, rotate, wipe (queue + id)" and no C-scenario exercises
-   * it. Follows refhost:
-   * a new id is a new install, so the claim and the heartbeat day go with it.
+   * Rotates the identity, with origin `unknown` (spec/wire-v1.md §5.2). Queued
+   * transitions of the old identity are discarded and the current version becomes
+   * the new baseline (spec/sdk-conformance.md §7). A new id is a new install, so
+   * the claim and the heartbeat day go with it.
    */
   reset(): void {
     if (!this.ready()) return
@@ -435,7 +435,7 @@ export class Engine {
     const state = this.store.get()
     this.installIDValue = state.install_id
     this.props = { ...state.install_props }
-    this.initFlushAt = now + BigInt(INIT_FLUSH_DELAY_MS) // the first flush timer's trigger
+    this.initFlushAt = now + BigInt(INIT_FLUSH_DELAY_MS)
     this.observeAppVersion()
 
     this.dailyHeartbeat(now)
