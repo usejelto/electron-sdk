@@ -1,7 +1,7 @@
 {
   "name": "@jelto/electron",
-  "version": "1.2.0",
-  "description": "Jelto SDK for Electron \u2014 main process only. spec/wire-v1.md v1, spec/sdk-conformance.md.",
+  "version": "1.2.1",
+  "description": "Jelto SDK for Electron — main process only. spec/wire-v1.md v1, spec/sdk-conformance.md.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/usejelto/electron-sdk.git"
